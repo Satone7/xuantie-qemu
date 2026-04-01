@@ -26,6 +26,7 @@ QEMU_PLUGIN_EXPORT int qemu_plugin_version = QEMU_PLUGIN_VERSION;
 static GHashTable *bbs;
 static GRWLock bbs_lock;
 static char *filename;
+static FILE *disas_file;
 static struct qemu_plugin_scoreboard *vcpus;
 static uint64_t interval = 100000000;
 
@@ -42,6 +43,9 @@ static void plugin_exit(qemu_plugin_id_t id, void *p)
 
     g_hash_table_unref(bbs);
     g_free(filename);
+    if (disas_file) {
+        fclose(disas_file);
+    }
     qemu_plugin_scoreboard_free(vcpus);
 }
 
@@ -121,6 +125,19 @@ static void vcpu_tb_trans(qemu_plugin_id_t id, struct qemu_plugin_tb *tb)
         bb->count = qemu_plugin_scoreboard_new(sizeof(uint64_t));
         bb->index = g_hash_table_size(bbs) + 1;
         g_hash_table_replace(bbs, &bb->vaddr, bb);
+
+        if (disas_file) {
+            fprintf(disas_file, "BB %u (vaddr: 0x%" PRIx64 ", %" PRIu64 " insns):\n",
+                    bb->index, bb->vaddr, n_insns);
+            for (size_t i = 0; i < n_insns; i++) {
+                struct qemu_plugin_insn *insn = qemu_plugin_tb_get_insn(tb, i);
+                uint64_t insn_vaddr = qemu_plugin_insn_vaddr(insn);
+                char *disas = qemu_plugin_insn_disas(insn);
+                fprintf(disas_file, "  0x%" PRIx64 ": %s\n", insn_vaddr, disas ? disas : "unknown");
+                g_free(disas);
+            }
+            fprintf(disas_file, "\n");
+        }
     }
     g_rw_lock_writer_unlock(&bbs_lock);
 
@@ -156,6 +173,9 @@ QEMU_PLUGIN_EXPORT int qemu_plugin_install(qemu_plugin_id_t id,
         fputs("outfile unspecified\n", stderr);
         return -1;
     }
+
+    g_autofree gchar *disas_filename = g_strdup_printf("%s.disas", filename);
+    disas_file = fopen(disas_filename, "w");
 
     bbs = g_hash_table_new_full(g_int64_hash, g_int64_equal, NULL, free_bb);
     vcpus = qemu_plugin_scoreboard_new(sizeof(Vcpu));
